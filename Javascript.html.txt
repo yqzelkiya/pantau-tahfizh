@@ -1,0 +1,672 @@
+<script>
+  var currentUser = {};
+  var rawDetailSantriAdmin = [];
+  var rawDataSetoranAll = []; 
+  var myChart = null;
+  var chartKelas = null;
+  var chartKelompok = null;
+  var chartsWali = {};
+  var bootstrapModalObj = null;
+  var refreshIntervalId = null;
+  var currentBelumSetorList = []; 
+  var currentTidakHadirList = [];
+  var currentUstadzBelumList = [];
+
+  var currentFilterPeriod = '1W';
+  var currentFilterDays = 7;
+
+  window.addEventListener('load', function() {
+    var today = new Date().toISOString().split('T')[0];
+    var tglField = document.getElementById("inpTanggalGlobal");
+    if(tglField) tglField.value = today;
+    
+    google.script.run.withSuccessHandler(function(arrSurah) {
+      var dList = document.getElementById("listSurahAuto");
+      if(dList) {
+        var options = "";
+        (arrSurah || []).forEach(s => { options += `<option value="${s}">`; });
+        dList.innerHTML = options;
+      }
+    }).getSurahList();
+  });
+
+  function syncSurahAkhir(nis) {
+    var awal = document.getElementById("inpSuratAwal_" + nis);
+    var akhir = document.getElementById("inpSuratAkhir_" + nis);
+    if(awal && akhir) akhir.value = awal.value;
+  }
+
+  function toggleHafalanForm(nis) {
+    var jenis = document.getElementById("inpJenis_" + nis).value;
+    var box = document.getElementById("boxHafalan_" + nis);
+    if (jenis === "Sakit" || jenis === "Izin" || jenis === "Alfa") {
+      box.style.display = "none";
+    } else {
+      box.style.display = "block";
+    }
+  }
+
+  function updateStatusKelancaran(nis) {
+    var checkbox = document.getElementById("inpKelancaran_" + nis);
+    var label = document.getElementById("labelKelancaran_" + nis);
+    if (checkbox.checked) {
+      checkbox.className = "form-check-input bg-success border-success";
+      label.innerText = "Hafalan Lancar";
+      label.className = "form-check-label small fw-bold text-dark";
+    } else {
+      checkbox.className = "form-check-input bg-danger border-danger";
+      label.innerText = "Tidak Lancar";
+      label.className = "form-check-label small fw-bold text-danger";
+    }
+  }
+
+  function toggleLoading(id, isLoading) {
+    var loader = document.getElementById(id);
+    if (!loader) return;
+    var btn = loader.previousElementSibling;
+    if(isLoading) {
+        loader.style.display = 'block';
+        if(btn) btn.disabled = true;
+    } else {
+        loader.style.display = 'none';
+        if(btn) btn.disabled = false;
+    }
+  }
+
+  function showToast(message, type) {
+    var bgClass = type === 'success' ? 'bg-success' : (type === 'danger' ? 'bg-danger' : (type === 'info' ? 'bg-info' : 'bg-warning'));
+    var textClass = type === 'warning' ? 'text-dark' : 'text-white';
+    var toastHtml = `<div class="toast align-items-center ${textClass} ${bgClass} border-0 mb-2 shadow" role="alert" aria-live="assertive" aria-atomic="true">
+        <div class="d-flex"><div class="toast-body fw-bold">${message}</div><button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button></div>
+      </div>`;
+    var container = document.getElementById('globalToastContainer');
+    if (!container) {
+      document.body.insertAdjacentHTML('beforeend', '<div id="globalToastContainer" class="toast-container position-fixed bottom-0 end-0 p-3" style="z-index: 9999;"></div>');
+      container = document.getElementById('globalToastContainer');
+    }
+    container.insertAdjacentHTML('beforeend', toastHtml);
+    var toastEl = container.lastElementChild;
+    var toast = new bootstrap.Toast(toastEl, { delay: 6000 }); 
+    toast.show();
+    toastEl.addEventListener('hidden.bs.toast', function () { toastEl.remove(); });
+  }
+
+  function startAutoRefresh() {
+    if (refreshIntervalId) clearInterval(refreshIntervalId); 
+    refreshIntervalId = setInterval(function() {
+      if (document.getElementById('panelAdmin').style.display !== 'none') {
+        renderDashboard(); 
+      }
+    }, 60000);
+  }
+
+  function prosesLogin() {
+    var u = document.getElementById("userInp").value.trim();
+    var p = document.getElementById("passInp").value.trim();
+    if(!u || !p) { showToast("Isi username/NIS dan password!", "warning"); return; }
+    toggleLoading('loadingLogin', true);
+    google.script.run.withSuccessHandler(function(res) {
+      toggleLoading('loadingLogin', false);
+      if(res.status === "SUCCESS") {
+        currentUser = res;
+        document.getElementById("loginBox").style.display = "none";
+        document.getElementById("mainDashboard").style.display = "block";
+        renderDashboard();
+        if (currentUser.role === "Admin") startAutoRefresh();
+      } else {
+        showToast("Username/NIS atau password salah!", "danger");
+      }
+    }).checkLogin(u, p);
+  }
+
+  // --- REVISI COPY BELUM SETOR ---
+  function copyBelumSetor() {
+    if (!currentBelumSetorList || currentBelumSetorList.length === 0) {
+      showToast("Tidak ada data untuk disalin.", "warning"); return;
+    }
+    var teksSalin = "Santri Belum Setor Hari Ini:\n";
+    currentBelumSetorList.forEach((s, idx) => { teksSalin += `${idx + 1}. ${s.nama} (${s.kelompok})\n`; });
+    
+    var temp = document.createElement("textarea"); temp.value = teksSalin.trim();
+    document.body.appendChild(temp); temp.select(); document.execCommand("copy"); document.body.removeChild(temp);
+    showToast("Daftar disalin!", "success");
+  }
+
+  // --- REVISI COPY TIDAK HADIR ---
+  function copyTidakHadir() {
+    if (!currentTidakHadirList || currentTidakHadirList.length === 0) {
+      showToast("Tidak ada data untuk disalin.", "warning"); return;
+    }
+    var teksSalin = "Santri Tidak Hadir Hari Ini:\n";
+    currentTidakHadirList.forEach((s, idx) => { teksSalin += `${idx + 1}. ${s.nama} (${s.jenis}) - Ust. ${s.kelompok}\n`; });
+    
+    var temp = document.createElement("textarea"); temp.value = teksSalin.trim();
+    document.body.appendChild(temp); temp.select(); document.execCommand("copy"); document.body.removeChild(temp);
+    showToast("Daftar absen disalin!", "success");
+  }
+
+  // --- REVISI COPY USTADZ BELUM INPUT ---
+  function copyUstadzBelum() {
+    if (!currentUstadzBelumList || currentUstadzBelumList.length === 0) {
+      showToast("Tidak ada data untuk disalin.", "warning"); return;
+    }
+    var teksSalin = "Daftar Ustadz/ah Belum Input Jurnal:\n";
+    currentUstadzBelumList.forEach((u, idx) => { teksSalin += `${idx + 1}. ${u.nama}\n`; });
+    
+    var temp = document.createElement("textarea"); temp.value = teksSalin.trim();
+    document.body.appendChild(temp); temp.select(); document.execCommand("copy"); document.body.removeChild(temp);
+    showToast("Daftar ustadz disalin!", "success");
+  }
+
+  function renderDashboard() {
+    if (currentUser.role === "Admin") {
+      document.getElementById("panelAdmin").style.display = "block";
+      document.getElementById("panelUstadz").style.display = "none";
+      document.getElementById("panelWaliSantri").style.display = "none";
+      
+      google.script.run.withSuccessHandler(function(data) {
+        if(!data || data.error) { showToast("Gagal memuat data admin", "danger"); return; }
+        
+        document.getElementById("totalSantriAdmin").innerText = data.totalSantri || 0;
+        document.getElementById("statZiyadah").innerText = data.statsToday ? data.statsToday.ziyadah : 0;
+        document.getElementById("statMurojaah").innerText = data.statsToday ? data.statsToday.murojaah : 0;
+        document.getElementById("statTilawah").innerText = data.statsToday ? data.statsToday.tilawah : 0;
+        
+        if(document.getElementById("totalSantriPa")) document.getElementById("totalSantriPa").innerText = data.statsPutra ? data.statsPutra.populasi : 0;
+        if(document.getElementById("statZiyadahPa")) document.getElementById("statZiyadahPa").innerText = data.statsPutra ? data.statsPutra.ziyadah : 0;
+        if(document.getElementById("statMurojaahPa")) document.getElementById("statMurojaahPa").innerText = data.statsPutra ? data.statsPutra.murojaah : 0;
+        if(document.getElementById("statTilawahPa")) document.getElementById("statTilawahPa").innerText = data.statsPutra ? data.statsPutra.tilawah : 0;
+        
+        if(document.getElementById("totalSantriPi")) document.getElementById("totalSantriPi").innerText = data.statsPutri ? data.statsPutri.populasi : 0;
+        if(document.getElementById("statZiyadahPi")) document.getElementById("statZiyadahPi").innerText = data.statsPutri ? data.statsPutri.ziyadah : 0;
+        if(document.getElementById("statMurojaahPi")) document.getElementById("statMurojaahPi").innerText = data.statsPutri ? data.statsPutri.murojaah : 0;
+        if(document.getElementById("statTilawahPi")) document.getElementById("statTilawahPi").innerText = data.statsPutri ? data.statsPutri.tilawah : 0;
+        
+        rawDetailSantriAdmin = data.detailSantri || []; 
+        rawDataSetoranAll = data.rawSetoran || []; 
+        currentBelumSetorList = data.belumSetor || [];
+        currentTidakHadirList = data.tidakHadirToday || [];
+        currentUstadzBelumList = data.ustadzBelumInput || [];
+        
+        // --- LOGIKA SPLIT PUTRA PUTRI UNTUK PANEL KANAN ---
+        
+        // 1. BELUM SETOR
+        var htmlBelum = "";
+        var belumL = currentBelumSetorList.filter(s => s.gender === 'L');
+        var belumP = currentBelumSetorList.filter(s => s.gender === 'P');
+        
+        if(belumL.length > 0) {
+            htmlBelum += '<li class="list-group-item bg-light fw-bold text-primary py-1 small"><i class="bi bi-gender-male"></i> Putra</li>';
+            belumL.forEach(s => htmlBelum += `<li class="list-group-item small">${s.nama} <span class="badge bg-secondary float-end">Ust. ${s.kelompok}</span></li>`);
+        }
+        if(belumP.length > 0) {
+            htmlBelum += '<li class="list-group-item bg-light fw-bold py-1 small" style="color: #d63384;"><i class="bi bi-gender-female"></i> Putri</li>';
+            belumP.forEach(s => htmlBelum += `<li class="list-group-item small">${s.nama} <span class="badge bg-secondary float-end">Ust. ${s.kelompok}</span></li>`);
+        }
+        document.getElementById("listBelumSetor").innerHTML = htmlBelum || '<li class="list-group-item text-center text-success py-3"><i class="bi bi-check-circle"></i> Semua sudah setor</li>';
+        
+        // 2. TIDAK HADIR
+        var htmlTidakHadir = "";
+        var absenL = currentTidakHadirList.filter(s => s.gender === 'L');
+        var absenP = currentTidakHadirList.filter(s => s.gender === 'P');
+        
+        function renderAbsen(arr, isPutri) {
+           var h = "";
+           if(arr.length > 0) {
+             h += `<li class="list-group-item bg-light fw-bold py-1 small" ${isPutri ? 'style="color: #d63384;"' : 'class="text-primary"'}><i class="bi bi-gender-${isPutri?'female':'male'}"></i> ${isPutri?'Putri':'Putra'}</li>`;
+             arr.forEach(s => {
+               var color = s.jenis === "Sakit" ? "bg-info" : (s.jenis === "Izin" ? "bg-warning text-dark" : "bg-danger");
+               h += `<li class="list-group-item small">${s.nama} <span class="badge ${color} float-end">${s.jenis}</span><br><small class="text-muted">Ust. ${s.kelompok}</small></li>`;
+             });
+           }
+           return h;
+        }
+        htmlTidakHadir += renderAbsen(absenL, false) + renderAbsen(absenP, true);
+        document.getElementById("listTidakHadir").innerHTML = htmlTidakHadir || '<li class="list-group-item text-center text-muted py-2">Tidak ada santri absen hari ini</li>';
+
+        // 3. USTADZ BELUM INPUT
+        var htmlUstadzBelum = "";
+        var ustadzL = currentUstadzBelumList.filter(u => u.gender === 'L');
+        var ustadzP = currentUstadzBelumList.filter(u => u.gender === 'P');
+        
+        if(ustadzL.length > 0) {
+            htmlUstadzBelum += '<li class="list-group-item bg-light fw-bold text-primary py-1 small"><i class="bi bi-gender-male"></i> Ustadz (Putra)</li>';
+            ustadzL.forEach(u => htmlUstadzBelum += `<li class="list-group-item small">${u.nama} <span class="badge bg-light border text-danger float-end">Belum absen</span></li>`);
+        }
+        if(ustadzP.length > 0) {
+            htmlUstadzBelum += '<li class="list-group-item bg-light fw-bold py-1 small" style="color: #d63384;"><i class="bi bi-gender-female"></i> Ustadzah (Putri)</li>';
+            ustadzP.forEach(u => htmlUstadzBelum += `<li class="list-group-item small">${u.nama} <span class="badge bg-light border text-danger float-end">Belum absen</span></li>`);
+        }
+        document.getElementById("listUstadzBelumInput").innerHTML = htmlUstadzBelum || '<li class="list-group-item text-center text-success py-2"><i class="bi bi-check-circle"></i> Semua ustadz sudah input</li>';
+        
+        updateChartTimeline(currentFilterPeriod, currentFilterDays); 
+      }).getAdminDashboardData();
+
+    } else if (currentUser.role === "Ustadz") {
+       document.getElementById("panelAdmin").style.display = "none";
+       document.getElementById("panelWaliSantri").style.display = "none";
+       document.getElementById("panelUstadz").style.display = "block";
+       google.script.run.withSuccessHandler(function(listSantri) {
+        var container = document.getElementById("containerSantriMassal");
+        var htmlContent = "";
+        if (!listSantri || listSantri.length === 0) {
+            htmlContent = '<div class="col-12 text-center text-muted py-5">Belum ada santri.</div>';
+        } else {
+            listSantri.forEach(function(s) {
+                var nis = s.nis;
+                htmlContent += `
+                  <div class="col-12 col-md-6 mb-3">
+                    <div class="card p-3 shadow-sm border-0" style="border-top: 4px solid #198754;">
+                      <div class="d-flex align-items-center justify-content-between mb-2">
+                        <h6 class="fw-bold text-success mb-0">${s.nama}</h6>
+                        <select id="inpJenis_${nis}" class="form-select form-select-sm w-50" onchange="toggleHafalanForm('${nis}')">
+                          <option value="Ziyadah">Ziyadah</option><option value="Murojaah">Murojaah</option><option value="Tilawah">Tilawah</option><option value="Sakit">Sakit</option><option value="Izin">Izin</option><option value="Alfa">Alfa</option>
+                        </select>
+                      </div>
+                      <div id="boxHafalan_${nis}">
+                        <div class="row g-1 mb-1">
+                          <div class="col-8"><input type="text" id="inpSuratAwal_${nis}" class="form-control form-control-sm" placeholder="Surat Awal" list="listSurahAuto" onchange="syncSurahAkhir('${nis}')"></div>
+                          <div class="col-4"><input type="number" id="inpAyatAwal_${nis}" class="form-control form-control-sm" placeholder="Ayat Awal"></div>
+                        </div>
+                        <div class="row g-1 mb-2">
+                          <div class="col-8"><input type="text" id="inpSuratAkhir_${nis}" class="form-control form-control-sm" placeholder="Surat Akhir" list="listSurahAuto"></div>
+                          <div class="col-4"><input type="number" id="inpAyatAkhir_${nis}" class="form-control form-control-sm" placeholder="Ayat Akhir"></div>
+                        </div>
+                        <div class="row g-1 align-items-center mb-2">
+                          <div class="col-5"><input type="number" id="inpKaca_${nis}" class="form-control form-control-sm" placeholder="Jumlah Kaca"></div>
+                          <div class="col-7 ps-2">
+                            <div class="form-check form-switch m-0">
+                              <input class="form-check-input bg-success border-success" type="checkbox" id="inpKelancaran_${nis}" checked onchange="updateStatusKelancaran('${nis}')">
+                              <label class="form-check-label small fw-bold text-dark" id="labelKelancaran_${nis}">Hafalan Lancar</label>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <button class="btn btn-sm btn-success w-100" onclick="prosesSimpanSetoran('${nis}', '${s.nama}')">Simpan Setoran</button>
+                      <div id="loadingSimpan_${nis}" class="text-center mt-2" style="display:none;">
+                        <div class="spinner-border spinner-border-sm text-success"></div> <span class="small fw-bold text-success">Menyimpan...</span>
+                      </div>
+                    </div>
+                  </div>`;
+            });
+        }
+        container.innerHTML = htmlContent;
+      }).getSantriList(currentUser.targetId, currentUser.role);
+      
+    } else if (currentUser.role === "Santri") {
+      document.getElementById("panelAdmin").style.display = "none";
+      document.getElementById("panelUstadz").style.display = "none";
+      document.getElementById("panelWaliSantri").style.display = "block";
+      google.script.run.withSuccessHandler(function(wData) {
+        if(!wData.profil) { showToast("Data profil santri kosong.", "danger"); return; }
+        
+        var elMap = { 
+          "lblNamaSantri": wData.profil.nama, 
+          "lblNisSantri": wData.profil.nis, 
+          "lblKelasSantri": wData.profil.kelas, 
+          "lblKelompokSantri": wData.profil.kelompok, 
+          "lblJuzZiyadah": wData.stats.juzZiyadah, 
+          "lblJuzMurojaah": wData.stats.juzMurojaah, 
+          "lblJuzTilawah": wData.stats.juzTilawah,
+          "lblPosisiZiyadah": wData.stats.infoZiyadah,
+          "lblPosisiMurojaah": wData.stats.infoMurojaah,
+          "lblPosisiTilawah": wData.stats.infoTilawah,
+          "lblPersenZiyadah": wData.stats.persenZiyadah + "%", 
+          "lblPersenMurojaah": wData.stats.persenMurojaah + "%", 
+          "lblPersenTilawah": wData.stats.persenTilawah + "%" 
+        };
+        for (var id in elMap) { var el = document.getElementById(id); if(el) el.innerText = elMap[id]; }
+
+        renderLoadingRingChart('chartWaliZiyadah', wData.stats.persenZiyadah, '#0d6efd');
+        renderLoadingRingChart('chartWaliMurojaah', wData.stats.persenMurojaah, '#ffc107');
+        renderLoadingRingChart('chartWaliTilawah', wData.stats.persenTilawah, '#0dcaf0');
+        
+        var htmlRows = "";
+        if(!wData.riwayat || wData.riwayat.length === 0) {
+          htmlRows = `<tr><td colspan="6" class="text-center text-muted py-3">Belum ada riwayat.</td></tr>`;
+        } else {
+          wData.riwayat.forEach(r => {
+            var badgeJenis = r.jenis === "Ziyadah" ? "bg-primary" : (r.jenis === "Murojaah" ? "bg-warning text-dark" : "bg-info text-white");
+            if (r.jenis === "Sakit" || r.jenis === "Izin" || r.jenis === "Alfa") badgeJenis = "bg-danger";
+            var badgeLancar = r.kelancaran === "Lancar" ? '<span class="badge bg-success"><i class="bi bi-check-circle"></i> Lancar</span>' : '<span class="badge bg-danger"><i class="bi bi-x-circle"></i> Tidak Lancar</span>';
+            if (r.jenis === "Sakit" || r.jenis === "Izin" || r.jenis === "Alfa") badgeLancar = '<span class="badge bg-secondary">-</span>';
+            htmlRows += `<tr><td>${r.tanggal}</td><td><span class="badge ${badgeJenis}">${r.jenis}</span></td><td class="fw-semibold">${r.awalSurat} [Ayat ${r.ayatAwal}] s/d ${r.akhirSurat} [Ayat ${r.ayatAkhir}]</td><td class="text-center fw-bold text-success">Juz ${r.juz}</td><td class="text-center fw-bold">${r.kaca} Kaca</td><td>${r.ustadz}</td></tr>`;
+          });
+        }
+        document.getElementById("tableRiwayatWali").innerHTML = htmlRows;
+      }).getWaliSantriData(currentUser.targetId);
+    }
+  }
+
+  function updateChartTimeline(periodLabel, daysCount) {
+    currentFilterPeriod = periodLabel; currentFilterDays = daysCount;
+    var btns = ['1D', '1W', '1M', '6M', '1Y', 'ALL'];
+    btns.forEach(function(id) { var btn = document.getElementById('btnFilter-' + id); if(btn) btn.classList.remove('active'); });
+    var activeBtn = document.getElementById('btnFilter-' + periodLabel); if(activeBtn) activeBtn.classList.add('active');
+    var titleMap = { '1D':'1 Hari', '1W':'1 Minggu', '1M':'1 Bulan', '6M':'6 Bulan', '1Y':'1 Tahun', 'ALL':'Semua' };
+    var titleEl = document.getElementById("titleTrenChart");
+    if(titleEl) titleEl.innerHTML = '<i class="bi bi-graph-up"></i> Tren Setoran (' + titleMap[periodLabel] + ')';
+    
+    var targetDate = new Date(); targetDate.setHours(0,0,0,0);
+    if(daysCount === 30) targetDate.setMonth(targetDate.getMonth()-1);
+    else if(daysCount === 180) targetDate.setMonth(targetDate.getMonth()-6);
+    else if(daysCount === 365) targetDate.setFullYear(targetDate.getFullYear()-1);
+    else if(daysCount > 0) targetDate.setDate(targetDate.getDate()-daysCount+1);
+    else targetDate = new Date(2000,0,1);
+
+    var trenMap = {}, kelasMap = {}, kelompokMap = {};
+    
+    if(daysCount > 0 && daysCount <= 30) {
+      for(var d = daysCount-1; d>=0; d--) { 
+        var tD = new Date(); tD.setDate(tD.getDate()-d); 
+        trenMap[tD.toISOString().split('T')[0]] = 0; 
+      }
+    }
+
+    if(rawDetailSantriAdmin && rawDetailSantriAdmin.length > 0) {
+      rawDetailSantriAdmin.forEach(function(s) { s.totalSetoran = 0; });
+    }
+
+    if(rawDataSetoranAll && rawDataSetoranAll.length > 0) {
+        rawDataSetoranAll.forEach(function(item) {
+          var tglObj = new Date(item.tanggal);
+          if(tglObj >= targetDate) {
+            if(trenMap[item.tanggal] !== undefined) trenMap[item.tanggal]++;
+            else if(daysCount > 30 || daysCount === 0) trenMap[item.tanggal] = (trenMap[item.tanggal] || 0) + 1;
+            
+            if(item.jenis !== "Sakit" && item.jenis !== "Izin" && item.jenis !== "Alfa") {
+              var kls = (item.kelas && String(item.kelas) !== "undefined" && String(item.kelas).trim() !== "") ? item.kelas : "Tanpa Kelas";
+              kelasMap[kls] = (kelasMap[kls] || 0) + 1;
+              
+              var klp = item.kelompok ? item.kelompok.replace("Ust. ", "").replace("Ust.", "").trim() : "Lainnya";
+              if(klp === "undefined" || klp === "") klp = "Lainnya";
+              kelompokMap[klp] = (kelompokMap[klp] || 0) + 1;
+
+              var santriObj = rawDetailSantriAdmin.find(s => String(s.nis) === String(item.nis));
+              if (santriObj) {
+                santriObj.totalSetoran++;
+              }
+            }
+          }
+        });
+    }
+
+    var arrTren = Object.keys(trenMap).sort().map(t => ({label: new Date(t).toLocaleDateString('id-ID', {day:'numeric', month:'short'}), count: trenMap[t]}));
+    var arrKelas = Object.keys(kelasMap).map(k => ({namaKelas: k, totalSetoran: kelasMap[k]}));
+    var arrKelompok = Object.keys(kelompokMap).map(k => ({namaKelompok: k, totalSetoran: kelompokMap[k]}));
+
+    arrKelas.sort((a,b) => b.totalSetoran - a.totalSetoran);
+    arrKelompok.sort((a,b) => b.totalSetoran - a.totalSetoran);
+
+    renderChart(arrTren);
+    renderChartsKomparasiAdmin(arrKelas, arrKelompok);
+    renderListKelasKelompok(arrKelas, arrKelompok); 
+  }
+
+  function renderChart(trenData) {
+    var ctx = document.getElementById('chartTren');
+    if(!ctx) return;
+    if(myChart) myChart.destroy();
+    myChart = new Chart(ctx.getContext('2d'), { type: 'line', data: { labels: trenData.map(d => d.label), datasets: [{ data: trenData.map(d => d.count), borderColor: '#198754', backgroundColor: 'rgba(25, 135, 84, 0.08)', fill: true, tension: 0.2 }] }, options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } } } });
+  }
+
+  function renderChartsKomparasiAdmin(arrKelas, arrKelompok) {
+    var ctxK = document.getElementById('chartKelasAdmin');
+    if(ctxK) {
+        if(chartKelas) chartKelas.destroy();
+        chartKelas = new Chart(ctxK.getContext('2d'), { type: 'bar', data: { labels: arrKelas.map(k => "Kelas " + k.namaKelas), datasets: [{ data: arrKelas.map(k => k.totalSetoran), backgroundColor: '#198754' }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } } });
+    }
+    
+    var ctxKlp = document.getElementById('chartKelompokAdmin');
+    if(ctxKlp) {
+        if(chartKelompok) chartKelompok.destroy();
+        chartKelompok = new Chart(ctxKlp.getContext('2d'), { 
+          type: 'line', 
+          data: { 
+            labels: arrKelompok.map(klp => "Ust. " + klp.namaKelompok), 
+            datasets: [{ 
+              data: arrKelompok.map(klp => klp.totalSetoran), 
+              borderColor: '#0d6efd', 
+              backgroundColor: 'rgba(13, 110, 253, 0.05)', 
+              fill: true,
+              tension: 0.2 
+            }] 
+          }, 
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } } 
+        });
+    }
+  }
+
+  function renderListKelasKelompok(arrKelas, arrKelompok) {
+    var elKelas = document.getElementById("listProgresKelas");
+    if(elKelas) {
+        var htmlKelas = "";
+        arrKelas.forEach(function(k) {
+            htmlKelas += `<div class="list-group-item d-flex justify-content-between align-items-center py-3">
+                <div><h6 class="mb-0 fw-bold">Kelas ${k.namaKelas}</h6></div>
+                <div><span class="badge bg-primary me-2">${k.totalSetoran} Setoran</span><button class="btn btn-sm btn-outline-secondary py-0" onclick="bukaDetail('Kelas', '${k.namaKelas}')">Detail</button></div>
+            </div>`;
+        });
+        elKelas.innerHTML = htmlKelas || "<div class='text-center p-3 text-muted'>Belum ada data setoran di periode ini.</div>";
+    }
+
+    var elKlp = document.getElementById("listProgresKelompok");
+    if(elKlp) {
+        var htmlKelompok = "";
+        arrKelompok.forEach(function(klp) {
+            htmlKelompok += `<div class="list-group-item d-flex justify-content-between align-items-center py-3">
+                <div><h6 class="mb-0 fw-bold">Ust. ${klp.namaKelompok}</h6></div>
+                <div><span class="badge bg-success me-2">${klp.totalSetoran} Setoran</span><button class="btn btn-sm btn-outline-secondary py-0" onclick="bukaDetail('Kelompok', '${klp.namaKelompok}')">Detail</button></div>
+            </div>`;
+        });
+        elKlp.innerHTML = htmlKelompok || "<div class='text-center p-3 text-muted'>Belum ada data setoran di periode ini.</div>";
+    }
+  }
+
+  function renderLoadingRingChart(canvasId, percentage, colorHex) {
+    var ctx = document.getElementById(canvasId);
+    if(!ctx) return;
+    if(chartsWali[canvasId]) chartsWali[canvasId].destroy();
+    chartsWali[canvasId] = new Chart(ctx.getContext('2d'), { type: 'doughnut', data: { datasets: [{ data: [percentage, 100-percentage], backgroundColor: [colorHex, '#e9ecef'], borderWidth: 0 }] }, options: { cutout: '80%', plugins: { legend: { display: false } } } });
+  }
+
+  function liveSearch() {
+    var input = document.getElementById("smartSearch").value.toLowerCase();
+    var panelMonitoring = document.getElementById("rowMainMonitoring");
+    var existingResult = document.getElementById("searchResultPanel");
+    if(existingResult) existingResult.remove();
+    
+    if (input.length > 0) {
+      if(panelMonitoring) panelMonitoring.style.display = "none";
+      var resultHtml = '<div id="searchResultPanel" class="card shadow-sm border-0"><div class="list-group list-group-flush">';
+      var filtered = rawDetailSantriAdmin.filter(s => s.nama.toLowerCase().includes(input) || s.nis.includes(input));
+      
+      if(filtered.length === 0) {
+        resultHtml += '<div class="list-group-item py-4 text-center text-muted">Santri tidak ditemukan...</div>';
+      } else {
+        filtered.forEach(s => {
+          resultHtml += `<div class="list-group-item d-flex justify-content-between align-items-center py-3">
+              <div><h6 class="mb-0 fw-bold">${s.nama}</h6><small class="text-muted">Kelas ${s.kelas} - Ust. ${s.kelompok} (NIS: ${s.nis})</small></div>
+              <span class="badge bg-dark rounded-pill px-3">${s.totalSetoran} Setoran</span>
+            </div>`;
+        });
+      }
+      resultHtml += '</div></div>';
+      
+      var parentCari = document.getElementById("smartSearch").closest(".card").parentNode;
+      var elMonitoring = document.getElementById("rowMainMonitoring");
+      if(elMonitoring) {
+          elMonitoring.insertAdjacentHTML('beforebegin', resultHtml);
+      }
+    } else {
+      if(panelMonitoring) panelMonitoring.style.display = "flex";
+    }
+  }
+
+  function bukaDetail(tipe, key) {
+    document.getElementById("modalTitle").innerText = `Detail: ${tipe} ${key}`;
+    var htmlRows = "";
+    rawDetailSantriAdmin.filter(s => (tipe === "Kelas") ? (s.kelas === key) : (s.kelompok === key)).forEach(s => {
+      htmlRows += `<tr><td>${s.nis}</td><td class="fw-bold">${s.nama}</td><td>Ust. ${s.kelompok}</td><td><span class="badge bg-dark px-3">${s.totalSetoran} Kali</span></td></tr>`;
+    });
+    document.getElementById("modalTableBody").innerHTML = htmlRows;
+    if(!bootstrapModalObj) bootstrapModalObj = new bootstrap.Modal(document.getElementById('modalDetail'));
+    bootstrapModalObj.show();
+  }
+
+  function prosesSimpanSetoran(nis, nama) {
+    var tglField = document.getElementById("inpTanggalGlobal");
+    var tgl = tglField ? tglField.value : new Date().toISOString().split('T')[0];
+    var jenisVal = document.getElementById("inpJenis_" + nis).value;
+    var isAbsen = (jenisVal === "Sakit" || jenisVal === "Izin" || jenisVal === "Alfa");
+
+    var dataForm = {
+      nis: nis,
+      nama: nama,
+      tanggal: tgl,
+      jenis: jenisVal,
+      suratAwal: isAbsen ? "-" : document.getElementById("inpSuratAwal_" + nis).value,
+      ayatAwal: isAbsen ? "-" : document.getElementById("inpAyatAwal_" + nis).value,
+      suratAkhir: isAbsen ? "-" : document.getElementById("inpSuratAkhir_" + nis).value,
+      ayatAkhir: isAbsen ? "-" : document.getElementById("inpAyatAkhir_" + nis).value,
+      jumlahKaca: isAbsen ? 0 : document.getElementById("inpKaca_" + nis).value,
+      kelancaran: isAbsen ? "-" : (document.getElementById("inpKelancaran_" + nis).checked ? "Lancar" : "Tidak Lancar"),
+      ustadz: currentUser.targetId
+    };
+
+    if(!isAbsen && (!dataForm.suratAwal || !dataForm.ayatAwal || !dataForm.suratAkhir || !dataForm.ayatAkhir || !dataForm.jumlahKaca)) {
+      showToast("Mohon lengkapi detail setoran " + nama + "!", "warning");
+      return;
+    }
+
+    toggleLoading('loadingSimpan_' + nis, true);
+    google.script.run.withSuccessHandler(function(res) {
+      toggleLoading('loadingSimpan_' + nis, false);
+      if(res.status === "SUCCESS") {
+        showToast("Data " + nama + " tersimpan!", "success");
+        var btn = document.getElementById("loadingSimpan_" + nis).previousElementSibling;
+        var ori = btn.innerHTML;
+        btn.classList.replace('btn-success', 'btn-outline-success');
+        btn.innerHTML = '<i class="bi bi-check2-all"></i> Tersimpan';
+        
+        document.getElementById("inpSuratAwal_" + nis).value = "";
+        document.getElementById("inpAyatAwal_" + nis).value = "";
+        document.getElementById("inpSuratAkhir_" + nis).value = "";
+        document.getElementById("inpAyatAkhir_" + nis).value = "";
+        document.getElementById("inpKaca_" + nis).value = "";
+        
+        setTimeout(function(){ btn.classList.replace('btn-outline-success', 'btn-success'); btn.innerHTML = ori; }, 3000);
+      } else {
+        showToast("Gagal: " + res.message, "danger");
+      }
+    }).simpanSetoran(dataForm);
+  }
+
+  function loadRiwayatUstadzTab() {
+    var tbody = document.getElementById("tableRiwayatUstadzBody");
+    if(!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-success py-4"><div class="spinner-border spinner-border-sm me-2"></div> Memuat...</td></tr>';
+    google.script.run.withSuccessHandler(function(riwayat) {
+      if(!riwayat || riwayat.length === 0) { tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-3">Belum ada riwayat.</td></tr>'; return; }
+      var htmlRows = "";
+      riwayat.forEach(function(r) {
+        var badgeJenis = r.jenis === "Ziyadah" ? "bg-primary" : (r.jenis === "Murojaah" ? "bg-warning text-dark" : "bg-info text-white");
+        if(r.jenis === "Sakit" || r.jenis === "Izin" || r.jenis === "Alfa") badgeJenis = "bg-danger";
+        var badgeLancar = r.kelancaran === "Lancar" ? '<span class="badge bg-success"><i class="bi bi-check-circle"></i> Lancar</span>' : '<span class="badge bg-danger"><i class="bi bi-x-circle"></i> Tidak Lancar</span>';
+        if(r.jenis === "Sakit" || r.jenis === "Izin" || r.jenis === "Alfa") badgeLancar = '<span class="badge bg-secondary">-</span>';
+        
+        var teksHafalan = r.jenis === "Sakit" || r.jenis === "Izin" || r.jenis === "Alfa" ? '<i class="text-muted">Tidak menyetor</i>' : `<span class="fw-semibold">${r.suratAwal}</span> [Ayat ${r.ayatAwal}] s/d <span class="fw-semibold">${r.suratAkhir}</span> [Ayat ${r.ayatAkhir}]`;
+        var teksKaca = r.jenis === "Sakit" || r.jenis === "Izin" || r.jenis === "Alfa" ? "-" : r.kaca;
+        
+        htmlRows += `<tr><td>${r.tanggal}</td><td class="fw-bold">${r.nama}</td><td><span class="badge ${badgeJenis}">${r.jenis}</span></td><td class="text-center">${badgeLancar}</td><td>${teksHafalan}</td><td class="text-center fw-bold">${teksKaca}</td><td class="text-center fw-bold text-success">${r.juz || "-"}</td></tr>`;
+      });
+      tbody.innerHTML = htmlRows;
+    }).getUstadzHistory(currentUser.targetId);
+  }
+
+  // --- REVISI FUNGSI BARU: Salin Rekap Setoran (ANTI ERROR GAS IFRAME) ---
+  function salinRekapSetoran() {
+    var tglField = document.getElementById("inpTanggalGlobal");
+    var tgl = tglField ? tglField.value : new Date().toISOString().split('T')[0];
+
+    var btn = document.getElementById("btnSalinRekap");
+    if (btn) {
+      var oriText = btn.innerHTML;
+      btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Menyalin...';
+      btn.disabled = true;
+    }
+
+    google.script.run.withSuccessHandler(function(riwayat) {
+      if (btn) {
+        btn.innerHTML = oriText;
+        btn.disabled = false;
+      }
+
+      if (!riwayat || riwayat.length === 0) {
+        showToast("Belum ada data setoran untuk kelompok Anda.", "warning");
+        return;
+      }
+
+      var riwayatHariIni = riwayat.filter(r => r.tanggal === tgl);
+
+      if (riwayatHariIni.length === 0) {
+        showToast("Tidak ada setoran pada tanggal " + tgl, "warning");
+        return;
+      }
+
+      var teksWA = "*REKAP SETORAN TAHFIZH*\n";
+      teksWA += "Kelompok: Ust/ah. " + currentUser.targetId + "\n";
+      teksWA += "Tanggal: " + tgl + "\n\n";
+
+      riwayatHariIni.forEach((r, idx) => {
+        teksWA += `${idx + 1}. *${r.nama}*\n`;
+        if (r.jenis === "Sakit" || r.jenis === "Izin" || r.jenis === "Alfa") {
+          teksWA += `   Keterangan: ${r.jenis}\n\n`;
+        } else {
+          teksWA += `   Setoran: ${r.jenis} (${r.kelancaran})\n`;
+          teksWA += `   Surah: ${r.suratAwal} [${r.ayatAwal}] s/d ${r.suratAkhir} [${r.ayatAkhir}]\n`;
+          teksWA += `   Juz: ${r.juz || "-"} | Kaca: ${r.kaca || "-"}\n\n`;
+        }
+      });
+
+      teksWA += "_Terima kasih, mohon bantuannya untuk terus memantau perkembangan ananda di rumah._";
+
+      // Fallback eksekusi Salin
+      var tempTextArea = document.createElement("textarea");
+      tempTextArea.value = teksWA;
+      tempTextArea.style.position = "absolute";
+      tempTextArea.style.left = "-9999px";
+      document.body.appendChild(tempTextArea);
+      
+      tempTextArea.select();
+      tempTextArea.setSelectionRange(0, 99999);
+
+      try {
+        var successful = document.execCommand('copy');
+        if (successful) {
+          showToast("Rekap WA berhasil disalin ke clipboard!", "success");
+        } else {
+          showToast("Browser Anda menolak izin salin otomatis.", "danger");
+        }
+      } catch (err) {
+        showToast("Gagal menyalin: " + err, "danger");
+      }
+      
+      document.body.removeChild(tempTextArea);
+
+    }).getUstadzHistory(currentUser.targetId);
+  }
+
+  function logout() {
+    if (refreshIntervalId) { clearInterval(refreshIntervalId); refreshIntervalId = null; }
+    document.getElementById("mainDashboard").style.display = "none";
+    document.getElementById("loginBox").style.display = "block";
+    document.getElementById("userInp").value = "";
+    document.getElementById("passInp").value = "";
+    var resPanel = document.getElementById("searchResultPanel");
+    if(resPanel) resPanel.remove();
+    var rowMonitor = document.getElementById("rowMainMonitoring");
+    if(rowMonitor) rowMonitor.style.display = "flex";
+    document.getElementById("smartSearch").value = "";
+  }
+</script>
